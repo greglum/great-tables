@@ -540,9 +540,10 @@ def sub_values(
 
     With `values=`, a value (or a list of values) is compared with each cell's value in the data
     (before any formatting), so `values=[74, 500]` replaces `74`, `74.0`, and `500`, but not the
-    string `"74"`. With `pattern=`, a regular expression is searched for in string values, so
-    `pattern="^NR"` replaces any text that starts with `"NR"` (numbers and other values that aren't
-    strings are never matched by a pattern). For any other rule, `fn=` takes a function that gets
+    string `"74"`. Booleans only match booleans, so `values=1` doesn't replace `True`. With
+    `pattern=`, a regular expression is searched for in string values, so `pattern="^NR"`
+    replaces any text that starts with `"NR"` (numbers and other values that aren't strings are
+    never matched by a pattern). For any other rule, `fn=` takes a function that gets
     each value and returns `True` for those that should be replaced, as in
     `fn=lambda x: isinstance(x, float) and x < 0` for the negative floats. If more than one of these
     is given, `fn=` is used over `pattern=`, and `pattern=` is used over `values=`.
@@ -662,6 +663,11 @@ def sub_values(
     return fmt(self, fns=subber.format_fns(), columns=columns, rows=rows, is_substitution=True)
 
 
+def _is_bool(x: Any) -> bool:
+    """Is a value a Python `bool` (polars, PyArrow) or a NumPy `bool_` (pandas)?"""
+    return isinstance(x, bool) or getattr(getattr(x, "dtype", None), "kind", None) == "b"
+
+
 def _as_number(x: Any) -> float | None:
     """Get a cell value as a number for `sub_zero()`, `sub_small_vals()` and `sub_large_vals()`,
     or `None`.
@@ -671,7 +677,7 @@ def _as_number(x: Any) -> float | None:
     PyArrow) or NumPy `bool_` (pandas), as in R gt where logical values aren't numeric.
     """
 
-    if isinstance(x, bool) or getattr(getattr(x, "dtype", None), "kind", None) == "b":
+    if _is_bool(x):
         return None
     if isinstance(x, Decimal):
         return float(x)
@@ -827,8 +833,13 @@ class SubValues(Substitution):
                 try:
                     is_equal = x == value
                     # An array-like cell is compared element-wise (`np.array([1]) == 1` gives
-                    # `array([True])`), so it doesn't match a single value
-                    if getattr(is_equal, "shape", ()) == () and bool(is_equal):
+                    # `array([True])`), so it doesn't match a single value. `True == 1` is true in
+                    # Python, but a boolean only matches a boolean
+                    if (
+                        getattr(is_equal, "shape", ()) == ()
+                        and bool(is_equal)
+                        and _is_bool(x) == _is_bool(value)
+                    ):
                         return True
                 except (TypeError, ValueError):
                     continue
