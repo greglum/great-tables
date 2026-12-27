@@ -132,6 +132,9 @@ def tab_stub(
     arguments, so a call that leaves one out removes that part of the stub, and `tab_stub()` with
     no arguments removes the stub and the row groups altogether.
 
+    After `summary_rows()`, each summarized group must keep its ID and the same rows.
+    To change those groups, call `tab_stub()` before `summary_rows()`.
+
     The stub can be labeled with [`tab_stubhead()`](`great_tables.GT.tab_stubhead`), its labels
     indented with [`tab_stub_indent()`](`great_tables.GT.tab_stub_indent`), and styled with
     [`tab_style()`](`great_tables.GT.tab_style`) and [`loc.stub()`](`great_tables.loc.stub`). The
@@ -207,6 +210,17 @@ def tab_stub(
 
     # set new row and group name cols ----
     stub, boxhead = self._stub._set_cols(self._tbl_data, self._boxhead, rowname_col, groupname_col)
+
+    if self._summary_rows:
+        new_groups = {group.group_id: group.indices for group in stub.group_rows}
+        if any(
+            new_groups.get(group.group_id) != group.indices
+            for group in self._stub.group_rows
+            if group.group_id in self._summary_rows
+        ):
+            raise ValueError(
+                "Cannot change groups with summary rows. Call tab_stub() before summary_rows()."
+            )
 
     return self._replace(_stub=stub, _boxhead=boxhead)
 
