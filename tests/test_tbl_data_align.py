@@ -1,5 +1,6 @@
 """Tests for dtype classification and auto-alignment."""
 
+import re
 from collections.abc import Callable
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -12,13 +13,13 @@ import polars as pl
 import pyarrow as pa
 import pytest
 
+import great_tables as gt
 from great_tables._tbl_data import DataFrameLike, _re_version
 from great_tables._tbl_data_align import (
     ALIGNMENT_MAP,
     classify_dtype_for_alignment,
     number_like_columns,
 )
-import great_tables as gt
 from tests.utils import DataFrameConstructor
 
 pandas_ge_v3 = _re_version(pd.__version__) >= (3, 0, 0)
@@ -250,6 +251,27 @@ class TestAutoAlignIntegration:
         aligns = [col.column_align for col in gt_tbl._boxhead._d]
         # When auto_align=False, columns keep default alignment (None)
         assert aligns == [None, None]
+
+    @pytest.mark.parametrize("use_longtable", [False, True])
+    def test_auto_align_disabled_latex(self, use_longtable: bool):
+        gt_tbl = gt.GT(pl.DataFrame({"a": [1], "b": ["x"]}), auto_align=False)
+        col_defs = "{longtable}{%s}" if use_longtable else "extracolsep{\\fill}}%s}"
+
+        assert col_defs % "cc" in gt_tbl.as_latex(use_longtable=use_longtable)
+
+        # An explicit alignment applies to its own column and leaves the other one unset
+        aligned = gt_tbl.cols_align("right", "a")
+        assert col_defs % "rc" in aligned.as_latex(use_longtable=use_longtable)
+        assert [col.column_align for col in aligned._boxhead] == ["right", None]
+
+    def test_auto_align_disabled_spanned_html_header(self):
+        gt_tbl = gt.GT(pl.DataFrame({"a": [1], "b": ["x"]}), auto_align=False)
+        html = gt_tbl.tab_spanner("s", ["a"]).as_raw_html()
+
+        # `a` is under the spanner and `b` is beside it, so each takes its own path to a class
+        headings = re.findall(r'<th class="gt_col_heading gt_columns_bottom_border (\w+)"', html)
+        assert headings == ["gt_center", "gt_center"]
+        assert "gt_None" not in html
 
     def test_number_like_strings_align(self, frame_constructor: DataFrameConstructor):
         df = frame_constructor({"col": ["1.5", "2024-01-01"]})
