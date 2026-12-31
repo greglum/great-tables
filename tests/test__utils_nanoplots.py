@@ -2324,6 +2324,22 @@ def test_nanoplot_reference_line_label_integer_data(
 
 
 @pytest.mark.parametrize(
+    "expand_y, labels",
+    [
+        ([-2.5, 4.5], ["4.50", "−2.50"]),
+        # Whole bounds are still shown without decimals
+        ([-2, 4.5], ["4.50", "-2"]),
+        ([-2.0, 4.0], ["4", "-2"]),
+    ],
+)
+def test_nanoplot_y_axis_label_integer_data(expand_y: list[float], labels: list[str]) -> None:
+    # Fractional axis bounds aren't truncated just because the data values are integers
+    svg = _generate_nanoplot(y_vals=[1, 2, 3], expand_y=expand_y)
+
+    assert _texts(svg)[:2] == labels
+
+
+@pytest.mark.parametrize(
     "reference_line, label_on_left",
     [(275, True), (500, True), ("max", True), ("min", False), (-100, False)],
 )
