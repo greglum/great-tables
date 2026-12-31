@@ -5739,8 +5739,11 @@ _UNIT_TO_CLDR = {
 }
 
 
+@cache
 def _get_duration_patterns(locale: str | None, style: str) -> dict[str, dict[str, str]] | None:
     """Get locale-specific duration unit patterns.
+
+    It's cached, so the result is shared between calls and must not be modified.
 
     Parameters
     ----------
