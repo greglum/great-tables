@@ -2325,6 +2325,36 @@ def test_nanoplot_reference_line_label_integer_data(
 
 
 @pytest.mark.parametrize(
+    "y_vals, expand_y, labels",
+    [
+        ([1, 2, 3], [-2.5, 4.5], ["4.50", "−2.50"]),
+        # Whole bounds are still shown without decimals
+        ([1, 2, 3], [-2, 4.5], ["4.50", "−2"]),
+        ([1, 2, 3], [-2.0, 4.0], ["4", "−2"]),
+        # Whole and fractional bounds have the same minus sign, also in an exponent
+        ([-5, -4, -3], [-5.5, -2], ["−2", "−5.50"]),
+        ([0, 1, 2], [-0.005, 2.5], ["2.50", "−5.0E−03"]),
+    ],
+)
+def test_nanoplot_y_axis_label_integer_data(
+    y_vals: list[int], expand_y: list[float], labels: list[str]
+) -> None:
+    # Fractional axis bounds aren't truncated just because the data values are integers
+    svg = _generate_nanoplot(y_vals=y_vals, expand_y=expand_y)
+
+    assert _texts(svg)[:2] == labels
+
+
+def test_nanoplot_y_axis_custom_label_integer_data() -> None:
+    # The minus signs of a custom formatting function are left alone
+    svg = _generate_nanoplot(
+        y_vals=[-5, -4, -3], expand_y=[-5.5, -2], y_axis_fmt_fn=lambda x: f"−{abs(x):.1f}"
+    )
+
+    assert _texts(svg)[:2] == ["−2.0", "−5.5"]
+
+
+@pytest.mark.parametrize(
     "reference_line, label_on_left",
     [(275, True), (500, True), ("max", True), ("min", False), (-100, False)],
 )

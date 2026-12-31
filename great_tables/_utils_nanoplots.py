@@ -1455,8 +1455,11 @@ def _render_y_axis_guide(spec: _NanoplotSpec) -> str:
 
     # The output of a custom formatting function is shown as is
     if spec.y_vals_all_intlike and spec.opts.y_axis_fmt_fn is None:
-        max_label = _remove_exponent(max_label)
-        min_label = _remove_exponent(min_label)
+        # The bounds can be fractional even if all values are whole numbers
+        if _is_whole_number(y_max):
+            max_label = _remove_exponent(max_label)
+        if _is_whole_number(y_min):
+            min_label = _remove_exponent(min_label)
 
     hover_target = _svg_tag(
         "rect",
