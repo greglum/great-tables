@@ -1556,6 +1556,10 @@ _TEX_MATH = re.compile(r'<math\b[^>]*?\salttext="([^"]*)"[^>]*>.*?</math>', re.D
 _STACKED_SCRIPTS = re.compile(
     re.escape(_SUB_SUPER_SPAN) + r"(.*?)<br>(?:&nbsp;|(.*?))</span>", re.DOTALL
 )
+# A decimal power in units (`10^2.5`), by the tag `_units_to_superscript()` writes. There's no
+# superscript decimal point, so it's drawn as `^(2.5)`: as plain digits, `10^2.5` would be `102.5`.
+_SUP_TAG = '<sup style="line-height:0;">'
+_DECIMAL_POWER = re.compile(re.escape(_SUP_TAG) + r"((?:&minus;|[-+\u2212])?[0-9]*\.[0-9]+)</sup>")
 
 # A line of lowered HTML: (text, style) runs and content nodes (images, raw SVG).
 _Line = list[Any]
@@ -1736,8 +1740,9 @@ def _lower_html(markup: str) -> list[_Line]:
         return [[(text, {})]] if text else []
     markup = _TEX_MATH.sub(lambda m: m.group(1), markup)
     markup = _STACKED_SCRIPTS.sub(
-        lambda m: f"<sup>{m[1]}</sup>" + (f"<sub>{m[2]}</sub>" if m[2] else ""), markup
+        lambda m: f"{_SUP_TAG}{m[1]}</sup>" + (f"<sub>{m[2]}</sub>" if m[2] else ""), markup
     )
+    markup = _DECIMAL_POWER.sub(r"^(\1)", markup)
     lowerer = _Lowerer(markup)
     lowerer.feed(markup)
     lowerer.close()

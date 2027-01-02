@@ -445,6 +445,23 @@ def test_isotopes_and_stacked_units():
     assert lines[2].endswith("| h³₀ |")
 
 
+def test_decimal_powers_in_units():
+    # (There's no superscript decimal point, and `10^2.5` isn't 102.5)
+    powers = {
+        "10^2.5": "10^(2.5)",
+        "10^-3.5": "10^(\u22123.5)",
+        "h[_0^2.5]": "h^(2.5)₀",
+        "10^2": "10²",
+        "10^-3": "10⁻³",
+        "m^2q": "m2q",
+    }
+    tbl = GT(pl.DataFrame({"u": list(powers)})).fmt_units("u")
+    lines = tbl.as_markdown().splitlines()[2:]
+    assert [line.strip("| ") for line in lines] == list(powers.values())
+    text = tbl.as_text(width=80, color=False)
+    assert all(power in text for power in powers.values())
+
+
 def test_options_are_checked():
     tbl = GT(DF)
     for kwargs, match in [
