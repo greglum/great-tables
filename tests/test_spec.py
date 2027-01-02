@@ -215,6 +215,81 @@ def test_data_color_dates():
     assert html_of(GT.from_spec(found, data=df)) == html_of(gt)
 
 
+@pytest.mark.parametrize(
+    ("values", "written", "n"),
+    [
+        (
+            [
+                datetime.date(2024, 5, 1),
+                datetime.datetime(2024, 5, 1, 9, 30),
+                datetime.time(9, 30),
+            ],
+            [{"$date": "2024-05-01"}, {"$datetime": "2024-05-01T09:30:00"}, {"$time": "09:30:00"}],
+            3,
+        ),
+        (datetime.date(2024, 5, 1), {"$date": "2024-05-01"}, 1),
+        (["2024-05-01", "09:30:00"], ["2024-05-01", "09:30:00"], 2),
+    ],
+)
+def test_dates_to_find_arent_their_text(values, written, n):
+    df = pl.DataFrame(
+        {
+            "d": [datetime.date(2024, 5, 1), datetime.date(2024, 5, 2)],
+            "t": [datetime.datetime(2024, 5, 1, 9, 30), datetime.datetime(2024, 5, 2, 9, 30)],
+            "h": [datetime.time(9, 30), datetime.time(10)],
+            "s": ["2024-05-01", "09:30:00"],
+        }
+    )
+    gt = (
+        GT(df)
+        .sub_values(values=values, replacement="X")
+        .tab_style_body(style=style.fill("red"), values=values)
+    )
+    found = json.loads(json.dumps(gt.to_spec()))
+    assert [args["values"] for _, args in found["calls"]] == [written, written]
+    expected = html_of(gt)
+    assert expected.count(">X</td>") == n
+    again = GT.from_spec(found, data=df)
+    assert html_of(again) == expected
+    assert again.to_spec() == found
+    names: dict = {}
+    exec(spec_to_python(found).replace("data = ...", "data = df"), {"df": df}, names)
+    assert html_of(names["gt_tbl"]) == expected
+    embedded = json.loads(json.dumps(gt.to_spec(data=True)))
+    exec(spec_to_python(embedded), names)
+    assert html_of(names["gt_tbl"]) == html_of(GT.from_spec(embedded)) == expected
+
+
+def test_dates_to_find_in_the_data_of_a_spec():
+    # A date also matches midnight, but not an ISO string.
+    df = pd.DataFrame(
+        {"t": pd.to_datetime(["2024-05-01", "2024-05-02"]), "s": ["2024-05-01", "2024-05-02"]}
+    )
+    gt = GT(df).sub_values(values=datetime.date(2024, 5, 1), replacement="X")
+    found = json.loads(json.dumps(gt.to_spec(data=True)))
+    names: dict = {}
+    exec(spec_to_python(found), names)
+    for made in (gt, GT.from_spec(found), GT.from_spec(found, data=df), names["gt_tbl"]):
+        assert html_of(made).count(">X</td>") == 1
+
+
+def test_a_missing_date_to_find():
+    df = pd.DataFrame({"t": pd.to_datetime(["2024-05-01", None])})
+    gt = GT(df).tab_style_body(style=style.fill("red"), values=pd.NaT)
+    found = gt.to_spec()
+    assert found["calls"][0][1]["values"] == [None]
+    assert html_of(GT.from_spec(found, data=df)) == html_of(gt)
+
+
+@pytest.mark.parametrize("value", [{"$date": "May"}, {"$datetime": 5}, {"$time": "2024-05-01"}])
+def test_a_date_to_find_must_be_iso_text(value):
+    found = spec(["sub_values", {"values": [value], "replacement": "X"}])
+    with pytest.raises(ValueError, match=r"`calls\[0\]\[1\].values\[0\]` must be .* ISO 8601"):
+        GT.from_spec(found)
+    with pytest.raises(ValueError, match="ISO 8601"):
+        spec_to_python(found)
+
+
 def test_to_spec_writes_numpy_values_as_python_has_them():
     df = pd.DataFrame({"x": [1.5, 2.5], "o": pd.Series([np.float64(0.5), "a"], dtype="object")})
     gt = (

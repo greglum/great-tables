@@ -60,6 +60,14 @@ _ParamKind: TypeAlias = Literal[
 _KEYS = ("spec", "data", "gt", "calls")
 _DATA = ("columns", "records", "dataset", "path")
 _TAGS = ("md", "html", "px", "pct", "google_font", "from_column")
+# The arguments with values to find in the data, where a date isn't the same as its text. Only
+# these have the tags for dates and times (with a `$`, since a struct can have a `date` field)
+_TO_FIND = (("sub_values", "values"), ("tab_style_body", "values"))
+_DATE_TAGS: dict[str, type[datetime.date | datetime.datetime | datetime.time]] = {
+    "$date": datetime.date,
+    "$datetime": datetime.datetime,
+    "$time": datetime.time,
+}
 _SELECTORS: tuple[_SelectorKind, ...] = ("starts_with", "ends_with", "contains", "matches")
 _RULES: tuple[_RuleKind, ...] = ("where", "top_n", "bottom_n")
 _COMPARE = {
@@ -187,6 +195,9 @@ def from_spec(
       `{"html": "..."}` is HTML (read only with `unsafe=True`)
     - `{"px": 2}` and `{"pct": 50}` are lengths, `{"google_font": name}` is a font from Google
       Fonts, and `{"from_column": column}` takes a style's values from a column
+    - `{"$date": "2024-05-01"}`, `{"$datetime": "2024-05-01T09:30:00"}` and `{"$time": "09:30:00"}`
+      mark dates and times in the `values` of `sub_values()` and `tab_style_body()` and in
+      their embedded data. These single-key objects are reserved for dates and times.
     - a location is given by its name and arguments (`{"body": {"columns": ["price"]}}` is
       `loc.body(columns=["price"])`), and so is a style (`{"text": {"weight": "bold"}}`)
     - columns can be chosen by their names, with `{"starts_with": text}`, `{"ends_with": text}`,
@@ -377,7 +388,12 @@ def _data_parts(found: Any, ctx: _Context) -> tuple[str, Any]:
     columns = cast(dict[str, list[Any]], value)
     if len({len(values) for values in columns.values()}) > 1:
         raise ValueError(f"{ctx.at(at)} has columns of different lengths.")
-    return "columns", {name: _alike(values) for name, values in columns.items()}
+    return "columns", {
+        name: _alike(_read_dates(values, f"{at}.{name}", ctx))
+        if any(_is_date_tag(x) for x in values)
+        else _alike(values)
+        for name, values in columns.items()
+    }
 
 
 def _alike(values: list[Any]) -> list[Any]:
@@ -639,6 +655,8 @@ def _is_none(value: Any, annotation: str, item: bool = False) -> bool:
 def _convert(
     gt: GT, owner: str, key: str, annotation: str, value: Any, at: str, ctx: _Context
 ) -> Any:
+    if (owner, key) in _TO_FIND:
+        value = _read_dates(value, at, ctx)
     if _is_none(value, annotation):
         return None
     kind = _kind(owner, key, annotation)
@@ -681,6 +699,29 @@ def _value(value: Any, at: str, ctx: _Context) -> Any:
 def _is_tag(value: dict[str, Any]) -> bool:
     """Whether a value is `{"md": ...}` or one of the other tags."""
     return len(value) == 1 and next(iter(value)) in _TAGS
+
+
+def _is_date_tag(value: Any) -> bool:
+    """Whether a value is `{"$date": ...}`, `{"$datetime": ...}` or `{"$time": ...}`."""
+    return is_dict(value) and len(value) == 1 and next(iter(value)) in _DATE_TAGS
+
+
+def _read_dates(value: Any, at: str, ctx: _Context) -> Any:
+    """The values to find, with the tags for dates and times read (and the rest as it was)."""
+    if is_list(value):
+        return [_read_dates(item, f"{at}[{k}]", ctx) for k, item in enumerate(value)]
+    if not is_dict(value):
+        return value
+    if not _is_date_tag(value):
+        return {k: _read_dates(v, f"{at}.{k}", ctx) for k, v in value.items()}
+    tag, text = next(iter(value.items()))
+    try:
+        made = _DATE_TAGS[tag].fromisoformat(text)
+    except (TypeError, ValueError) as e:
+        raise ValueError(
+            f'{ctx.at(at)} must be `{{"{tag}": text}}`, with text in ISO 8601 form, not {text!r}.'
+        ) from e
+    return made
 
 
 def _tag(tag: str, arg: Any, at: str, ctx: _Context) -> Any:
@@ -1104,8 +1145,9 @@ def to_spec(self: GT, data: bool = False) -> dict[str, Any]:
         Whether to put the table's data in the spec. By default, this is `False`, so that the spec
         says how the table is made from its data (and `GT.from_spec(spec, data=df)` makes it
         again). With `True`, the data are written as `{"columns": ...}`, with dates and times in
-        ISO 8601 form (a table made by `GT.from_spec()` has its data written as the spec gave
-        them).
+        ISO 8601 form. When matching values with `sub_values()` or `tab_style_body()`, the spec
+        tags dates and times to keep them distinct from text. A table made by `GT.from_spec()`
+        keeps the data as the spec gave them.
 
     Returns
     -------
@@ -1148,8 +1190,15 @@ def to_spec(self: GT, data: bool = False) -> dict[str, Any]:
     spec: dict[str, Any] = {"spec": SPEC}
     if data:
         found = recipe.data
+        # Preserve the distinction between a date and its ISO text for value matching.
+        tag_dates = any(
+            (call.name, "values") in _TO_FIND and "values" in (call.spec or call.args)
+            for call in recipe.calls
+        )
         spec["data"] = (
-            copy.deepcopy(found) if found is not None else {"columns": _frame(self._tbl_data)}
+            copy.deepcopy(found)
+            if found is not None
+            else {"columns": _frame(self._tbl_data, tag_dates)}
         )
     if recipe.gt_args:
         spec["gt"] = {key: _json(v, f"The `{key}` of `GT()`") for key, v in recipe.gt_args.items()}
@@ -1158,20 +1207,27 @@ def to_spec(self: GT, data: bool = False) -> dict[str, Any]:
         if call.spec is not None:
             calls.append([call.name, copy.deepcopy(call.spec)])
             continue
-        args = {
-            key: _json(value, f"The `{key}` of `{call.name}()` (call {i})")
-            for key, value in call.args.items()
-        }
+        args: dict[str, Any] = {}
+        for key, value in call.args.items():
+            to_find = (call.name, key) in _TO_FIND
+            written = _json(value, f"The `{key}` of `{call.name}()` (call {i})", to_find)
+            # (`NaT` by itself is a missing value to find, not an argument that's left out)
+            if to_find and written is None and value is not None:
+                written = [None]
+            args[key] = written
         calls.append([call.name, args])
     spec["calls"] = calls
     return spec
 
 
-def _json(value: Any, at: str) -> Any:
-    """An argument's value, as a spec has it."""
+def _json(value: Any, at: str, tag_dates: bool = False) -> Any:
+    """An argument's value, as a spec has it.
+
+    Dates and times are text, or with `tag_dates`, tags like `{"$date": text}`.
+    """
     # (NumPy first, since its float64 is a `float` too, though not one that Python code can have)
     if type(value).__module__ == "numpy" and hasattr(value, "tolist"):
-        return _json(value.tolist(), at)
+        return _json(value.tolist(), at, tag_dates)
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
     if isinstance(value, Md):
@@ -1204,14 +1260,29 @@ def _json(value: Any, at: str) -> Any:
                 args[field.name] = _json(found, at)
         return {named.split(".")[1]: args}
     if isinstance(value, (list, tuple)):
-        return [_json(v, at) for v in cast(list[Any], value)]
+        return [_json(v, at, tag_dates) for v in cast(list[Any], value)]
     if is_dict(value):
+        if tag_dates and _is_date_tag(value):
+            raise ValueError(
+                f"{at} has a dictionary with only a `{next(iter(value))}` key, which a spec has "
+                "for a date or time."
+            )
         keys = [_json(k, at) for k in value]
         if not all(isinstance(k, str) for k in keys):
             raise ValueError(f"{at} has keys that aren't strings, which a spec can't hold.")
-        return {k: _json(v, at) for k, v in zip(keys, value.values())}
+        return {k: _json(v, at, tag_dates) for k, v in zip(keys, value.values())}
     if isinstance(value, (datetime.date, datetime.time)):
-        return value.isoformat()
+        if not tag_dates:
+            return value.isoformat()
+        # (`NaT` is a datetime that doesn't equal itself)
+        if value != value:
+            return None
+        if getattr(value, "nanosecond", 0):
+            raise ValueError(f"{at} has a time with nanoseconds, which a spec can't hold.")
+        if isinstance(value, datetime.datetime):
+            return {"$datetime": value.isoformat()}
+        tag = "$date" if isinstance(value, datetime.date) else "$time"
+        return {tag: value.isoformat()}
     raise ValueError(f"{at} is {_described(value)}, which a spec can't hold.")
 
 
@@ -1238,7 +1309,7 @@ def _described(value: Any) -> str:
     return f"a `{type(value).__name__}`"
 
 
-def _frame(data: Any) -> dict[str, list[Any]]:
+def _frame(data: Any, tag_dates: bool) -> dict[str, list[Any]]:
     """The table's data, as columns of JSON values."""
     columns: dict[str, list[Any]] = {}
     for column in get_column_names(data):
@@ -1253,7 +1324,7 @@ def _frame(data: Any) -> dict[str, list[Any]]:
             elif isinstance(x, decimal.Decimal):
                 values.append(float(x))
             elif isinstance(x, (datetime.date, datetime.time)):
-                values.append(x.isoformat())
+                values.append(_json(x, f"The data of `{column}`", tag_dates))
             else:
                 raise ValueError(
                     f"The data's `{column}` column has values that a spec can't hold, like {x!r}."
@@ -1372,6 +1443,11 @@ class _Python:
             )
             tab = ', separator="\\t"' if suffix == ".tsv" else ""
             return f"data = pl.{read}({_text(value)}{tab})"
+        self.dates = any(
+            isinstance(x, (datetime.date, datetime.time))
+            for values in value.values()
+            for x in values
+        )
         lines = "".join(
             f"        {_text(name)}: {_literal(values)},\n" for name, values in value.items()
         )
@@ -1418,6 +1494,8 @@ class _Python:
         return "(" + ", ".join(items) + ("," if len(items) == 1 else "") + ")"
 
     def convert(self, owner: str, key: str, annotation: str, value: Any, at: str) -> str:
+        if (owner, key) in _TO_FIND:
+            value = _read_dates(value, at, self.ctx)
         if _is_none(value, annotation):
             return "None"
         kind = _kind(owner, key, annotation)
@@ -1531,6 +1609,9 @@ class _Python:
             return "{" + ", ".join(items) + "}"
         if is_list(value):
             return _list(self.value(v, f"{at}[{k}]") for k, v in enumerate(value))
+        if isinstance(value, (datetime.date, datetime.time)):
+            self.dates = True
+            return repr(value)
         return _literal(value)
 
 
